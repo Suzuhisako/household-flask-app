@@ -325,12 +325,15 @@ def analyze_receipt_with_retry(
         try:
             print(f"🔄 Receipt analysis attempt {attempt + 1} of {max_retries}...")
             
+            MODEL_NAME = "gemini-3.8-flash"
+
             response = client.models.generate_content(
-                model="gemini-4-carbon",
+                model=MODEL_NAME,
                 contents=[image_part, prompt],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=ReceiptAnalysis
+                    response_schema=ReceiptAnalysis,
+                    thinking_config=types.ThinkingConfig(thinking_level="LOW")
                 )
             )
             
