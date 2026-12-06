@@ -20,6 +20,28 @@
         html {
             scroll-behavior: smooth;
         }
+        .tax-mode-toggle {
+            display: inline-flex;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+
+        .tax-mode-toggle button {
+            padding: 8px 14px;
+            border: 1px solid #6b7280;
+            border-radius: 8px;
+            background-color: #1f2937;
+            color: #f9fafb;
+            font-size: 0.875rem;
+            cursor: pointer;
+        }
+
+        .tax-mode-toggle button.active {
+            background-color: #912301;
+            border-color: #912301;
+            color: #ffffff;
+            font-weight: 600;
+        }
         /* 金額や日付、カテゴリが不自然に改行されるのを防ぐ */
         .nowrap {
             white-space: nowrap;
@@ -71,8 +93,19 @@
     <div id="home-section" class="max-w-md mx-auto p-4">
         <header class="text-center my-6">
             <h1 class="text-2xl font-bold text-orange-500"> AI家計簿 PWA</h1>
-            <p class="text-xs text-gray-400">Gemini 3.5 Flash 搭載スマート支出管理</p>
+            <p class="text-xs text-gray-400">Gemini 4 Carbon 搭載スマート支出管理</p>
         </header>
+
+        <div class="tax-mode-toggle" role="group" aria-label="消費税区分">
+            <button type="button" id="btn-inclusive" class="active" onclick="setTaxMode('inclusive')">
+                内税（税込表示）
+            </button>
+            <button type="button" id="btn-exclusive" onclick="setTaxMode('exclusive')">
+                外税（税抜表示）
+            </button>
+        </div>
+        <input type="hidden" id="tax_mode" name="tax_mode" value="inclusive">
+        
 
         <!-- カメラ撮影 & 画像選択エリア（デュアルボタン） -->
         <!-- ========================================== -->
@@ -380,6 +413,21 @@
     </nav>
 
     <script>
+
+    let currentTaxMode = "inclusive";
+
+    function setTaxMode(mode) {
+        currentTaxMode = mode === "exclusive" ? "exclusive" : "inclusive";
+
+        const hiddenInput = document.getElementById("tax_mode");
+        if (hiddenInput) hiddenInput.value = currentTaxMode;
+
+        document.getElementById("btn-inclusive")?.classList.toggle("active", currentTaxMode === "inclusive");
+        document.getElementById("btn-exclusive")?.classList.toggle("active", currentTaxMode === "exclusive");
+
+        recalculateEditCardTotals();
+    }
+
     // ==========================================
     // 0. グローバル変数＆初期化処理（明細・サマリー管理）
     // ==========================================
@@ -454,48 +502,41 @@
         return Number(item['内税 (¥)'] || item['内消費税'] || item['tax'] || 0);
     }
 
+    function toPreTaxAmount(amount, taxMode, taxRate, fallbackTaxShare = 0) {
+        const val = Number(String(amount ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
+        if (String(taxMode || 'inclusive').toLowerCase() === 'exclusive') {
+            return val;
+        }
+        if (taxRate !== undefined && taxRate !== null && taxRate !== '' && Number(taxRate) > 0) {
+            const rate = Number(taxRate) > 1 ? Number(taxRate) / 100 : Number(taxRate);
+            return val / (1 + rate);
+        }
+        return Math.max(0, val - fallbackTaxShare);
+    }
+
     function filterDataByMonth() {
         const monthSelect = document.getElementById('monthFilter');
         const searchInput = document.getElementById('searchInput');
-        
+
         const selectedMonth = monthSelect ? monthSelect.value : 'all';
         const searchQuery = searchInput ? searchInput.value.toLowerCase().trim() : '';
 
-        // 🌟 Unified Filtering: Respects both Month Dropdown AND Search Query simultaneously
-        let filtered = allExpenses.filter(item => {
-            // 1. Month validation check
+        // Single unified filter (Month + optional Search Query)
+        const filtered = allExpenses.filter(item => {
             const dateStr = item['日付'] || item['date'] || '';
             const monthMatch = (!selectedMonth || selectedMonth === 'all' || dateStr.startsWith(selectedMonth));
-            
-            if (!monthMatch) {
-                return false; // Exclude if it doesn't match the selected month
-            }
+            if (!monthMatch) return false;
 
-            // 2. Search query check (if search input has text)
-            if (searchQuery) {
-                const store = String(item['店舗名'] || item['store'] || item['store_name'] || item['店舗'] || '').toLowerCase();
-                const storeMatch = store.includes(searchQuery);
-                
-                const itemsList = item['items'] || [];
-                const itemMatch = itemsList.some(subItem => 
-                    String(subItem.name || subItem['商品名'] || '').toLowerCase().includes(searchQuery) || 
-                    String(subItem.category || subItem['カテゴリ'] || '').toLowerCase().includes(searchQuery)
-                );
+            if (!searchQuery) return true;
 
-                return storeMatch || itemMatch; // Must match both month AND search query
-            }
-
-            return true; // Included if month matches and search bar is empty
-        });        
-        
-        // 🌟 2. Normal Month Filtering if search bar is empty
-        filtered = allExpenses.filter(item => {
-            const dateStr = item['日付'] || item['date'] || '';
-            if (!selectedMonth || selectedMonth === 'all') {
-                return true;
-            }
-            return dateStr.startsWith(selectedMonth);
-        });        
+            const store = String(item['店舗名'] || item['store'] || item['store_name'] || item['店舗'] || '').toLowerCase();
+            const itemsList = item['items'] || [];
+            const itemMatch = itemsList.some(subItem =>
+                String(subItem.name || subItem['商品名'] || '').toLowerCase().includes(searchQuery) ||
+                String(subItem.category || subItem['カテゴリ'] || '').toLowerCase().includes(searchQuery)
+            );
+            return store.includes(searchQuery) || itemMatch;
+        });
 
         const tbody = document.getElementById('expenseList');
         let totalAmount = 0;
@@ -510,16 +551,26 @@
                     const id = item['id'] || '';
                     const date = item['日付'] || item['date'] || '';
                     const store = item['店舗名'] || item['store'] || item['store_name'] || item['店舗'] || '不明';
+                    const taxMode = String(item['tax_mode'] || item['税区分'] || 'inclusive').toLowerCase();
 
                     const itemsList = item['items'] || [];
-                    const receiptTotal = Number(item['金額 (¥)'] !== undefined ? item['金額 (¥)'] : (item['金額'] !== undefined ? item['金額'] : (item['total_amount'] !== undefined ? item['total_amount'] : (item['amount'] !== undefined ? item['amount'] : 0)))) || 1;
-                    const receiptTax = Number(item['内消費税 (¥)'] !== undefined ? item['内消費税 (¥)'] : (item['内税'] !== undefined ? item['内税'] : (item['tax'] !== undefined ? item['tax'] : 0)));
+                    const rawReceiptTotal = Number(String(
+                        item['金額 (¥)'] ?? item['金額'] ?? item['total_amount'] ?? item['amount'] ?? 0
+                    ).replace(/[^0-9.-]+/g, '')) || 0;
+                    const receiptTax = Number(String(
+                        item['内消費税 (¥)'] ?? item['内税'] ?? item['tax'] ?? 0
+                    ).replace(/[^0-9.-]+/g, '')) || 0;
+
+                    const itemsRawSum = itemsList.reduce((acc, sub) => {
+                        return acc + (Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0);
+                    }, 0);
+                    const taxDenom = itemsRawSum > 0 ? itemsRawSum : rawReceiptTotal;
 
                     let itemAmount = 0;
                     let itemTax = 0;
 
                     const storeNameStr = store.toLowerCase();
-                    const matchedByStoreOnly = searchQuery && storeNameStr.includes(searchQuery) && 
+                    const matchedByStoreOnly = Boolean(searchQuery) && storeNameStr.includes(searchQuery) &&
                         !itemsList.some(sub => {
                             const cat = String(sub.category || sub['カテゴリ'] || '').toLowerCase();
                             const name = String(sub.name || sub['商品名'] || '').toLowerCase();
@@ -527,49 +578,53 @@
                         });
 
                     if (searchQuery && itemsList.length > 0 && !matchedByStoreOnly) {
-                        // Sum only matching sub-items when search query targets specific items/categories
                         itemsList.forEach(sub => {
                             const subCat = String(sub.category || sub['カテゴリ'] || '').toLowerCase();
                             const subName = String(sub.name || sub['商品名'] || '').toLowerCase();
-                            const subAmt = Number(String(sub.amount || sub['金額'] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+                            const subAmt = Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
+                            const subRate = sub.tax_rate ?? sub['taxRate'];
 
                             if (subCat.includes(searchQuery) || subName.includes(searchQuery)) {
-                                itemAmount += subAmt;
-                                if (receiptTotal > 0 && receiptTax > 0) {
-                                    itemTax += (subAmt / receiptTotal) * receiptTax;
-                                }
+                                const taxShare = (taxDenom > 0 && receiptTax > 0) ? (subAmt / taxDenom) * receiptTax : 0;
+                                const preTaxSub = toPreTaxAmount(subAmt, taxMode, subRate, taxShare);
+                                itemAmount += preTaxSub;
+                                itemTax += taxShare;
                             }
                         });
                     } else {
-                        // Default to full receipt total if no search query or matched purely by store name
-                        const rawAmt = item['金額 (¥)'] !== undefined ? item['金額 (¥)'] : 
-                                    (item['金額'] !== undefined ? item['金額'] : 
-                                    (item['total_amount'] !== undefined ? item['total_amount'] : 
-                                    (item['amount'] !== undefined ? item['amount'] : 0)));
-                        itemAmount = Number(String(rawAmt).replace(/[^0-9.-]+/g, "")) || 0;
-
-                        const rawTax = item['内消費税 (¥)'] !== undefined ? item['内消費税 (¥)'] : 
-                                    (item['内税'] !== undefined ? item['内税'] : 
-                                    (item['tax'] !== undefined ? item['tax'] : 0));
-                        itemTax = Number(String(rawTax).replace(/[^0-9.-]+/g, "")) || 0;
+                        if (itemsList.length > 0) {
+                            itemsList.forEach(sub => {
+                                const subAmt = Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
+                                const subRate = sub.tax_rate ?? sub['taxRate'];
+                                const taxShare = (taxDenom > 0 && receiptTax > 0) ? (subAmt / taxDenom) * receiptTax : 0;
+                                itemAmount += toPreTaxAmount(subAmt, taxMode, subRate, taxShare);
+                            });
+                        } else {
+                            itemAmount = toPreTaxAmount(rawReceiptTotal, taxMode, null, receiptTax);
+                        }
+                        itemTax = receiptTax;
                     }
 
-                    totalAmount += itemAmount;
+                    const roundedItemAmount = Math.round(itemAmount);
+                    totalAmount += roundedItemAmount;
                     totalTax += itemTax;
 
-                    // Build itemized sub-items list using CSS Grid to guarantee zero side-scrolling
                     let subItemsHTML = '';
                     if (itemsList && itemsList.length > 0) {
                         subItemsHTML = itemsList.map(function(sub) {
-                            var subName = sub.name || sub['商品名'] || '商品';
-                            var subCat = sub.category || sub['カテゴリ'] || '一般';
-                            var subAmt = Number(String(sub.amount || sub['金額'] || 0).replace(/[^0-9.-]+/g, ""));
+                            const subName = sub.name || sub['商品名'] || '商品';
+                            const subCat = sub.category || sub['カテゴリ'] || '一般';
+                            const subAmt = Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
+                            const subRate = sub.tax_rate ?? sub['taxRate'];
+                            const taxShare = (taxDenom > 0 && receiptTax > 0) ? (subAmt / taxDenom) * receiptTax : 0;
+                            const displaySubAmt = Math.round(toPreTaxAmount(subAmt, taxMode, subRate, taxShare));
+
                             return '<div class="grid grid-cols-[1fr_auto] gap-2 items-start py-1.5 px-2 bg-white rounded-lg border border-gray-100 text-xs mb-1 w-full">' +
                                 '    <div class="min-w-0 pr-1 overflow-hidden">' +
                                 '        <span class="font-medium text-gray-900 block break-words leading-tight">' + subName + '</span>' +
                                 '        <span class="text-[9px] text-gray-400">(' + subCat + ')</span>' +
                                 '    </div>' +
-                                '    <span class="font-mono font-bold text-gray-900 whitespace-nowrap text-right shrink-0">¥' + subAmt.toLocaleString() + '</span>' +
+                                '    <span class="font-mono font-bold text-gray-900 whitespace-nowrap text-right shrink-0">¥' + displaySubAmt.toLocaleString() + '</span>' +
                                 '</div>';
                         }).join('');
                     } else {
@@ -585,15 +640,15 @@
                             </div>
                         </td>
                         <td class="py-3 px-2 w-[31%] text-right font-mono align-middle">
-                            <div class="text-xs font-extrabold text-gray-900">¥${itemAmount.toLocaleString()}</div>
+                            <div class="text-xs font-extrabold text-gray-900">¥${roundedItemAmount.toLocaleString()}</div>
                             <div class="text-[10px] font-bold text-indigo-600 mt-0.5">税: ¥${Math.round(itemTax).toLocaleString()}</div>
                         </td>
                         <td class="py-3 px-2 w-[31%] text-center align-middle space-y-1 sm:space-y-0 sm:space-x-1 whitespace-nowrap">
-                            <button onclick="toggleReceiptDetails('${id}')" 
+                            <button onclick="toggleReceiptDetails('${id}')"
                                 class="bg-indigo-50 hover:bg-indigo-100 text-indigo-600 hover:text-indigo-700 text-[11px] font-bold px-2 py-1 rounded-lg transition-colors border border-indigo-200 inline-block">
                                 AI詳細
                             </button>
-                            <button onclick="deleteExpense('${id}')" 
+                            <button onclick="deleteExpense('${id}')"
                                 class="bg-red-50 hover:bg-red-100 text-red-600 hover:text-red-700 text-[11px] font-bold px-2 py-1 rounded-lg transition-colors border border-red-200 inline-block">
                                 削除
                             </button>
@@ -615,7 +670,6 @@
             }
         }
 
-        // Update Table Footer Cells & Count
         const countEl = document.getElementById('filteredCount');
         const amountEl = document.getElementById('totalAmountCell');
         const taxEl = document.getElementById('totalTaxCell');
@@ -624,16 +678,14 @@
         if (amountEl) amountEl.textContent = `¥${Math.round(totalAmount).toLocaleString()}`;
         if (taxEl) taxEl.textContent = `消費税: ¥${Math.round(totalTax).toLocaleString()}`;
 
-        // Update Top Header Summary Cards
         const topTotalAmountEl = document.getElementById('topTotalAmount');
         const topTotalTaxEl = document.getElementById('topTotalTax');
         const topFilteredCountEl = document.getElementById('topFilteredCount');
 
         if (topTotalAmountEl) topTotalAmountEl.textContent = `¥${Math.round(totalAmount).toLocaleString()}`;
-        if (topTotalTaxEl) topTotalTaxEl.textContent = `¥${Math.round(totalTax).toLocaleString()}`; 
+        if (topTotalTaxEl) topTotalTaxEl.textContent = `¥${Math.round(totalTax).toLocaleString()}`;
         if (topFilteredCountEl) topFilteredCountEl.textContent = `全 ${filtered.length} 件`;
 
-        // Update Category Summary Cards
         if (typeof updateCategoryCards === 'function') {
             updateCategoryCards(filtered);
         }
@@ -719,6 +771,56 @@
         filterDataByMonth();
     }
 
+    function getTaxExcludedItemAmount(item, taxMode, receiptTax = 0, receiptItemsSum = 0) {
+        const rawAmt = Number(String(item['amount'] ?? item['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
+        const mode = String(taxMode || 'inclusive').toLowerCase();
+
+        // Exclusive (外税) items are already tax-excluded
+        if (mode === 'exclusive') {
+            return rawAmt;
+        }
+
+        // Inclusive (内税) items: prefer per-item tax_rate if available (e.g. 0.08 / 8 or 0.1 / 10)
+        const rawRate = item['tax_rate'] ?? item['taxRate'];
+        if (rawRate !== undefined && rawRate !== null && rawRate !== '') {
+            const numRate = Number(rawRate);
+            if (!Number.isNaN(numRate) && numRate >= 0) {
+                const rate = numRate > 1 ? numRate / 100 : numRate;
+                return rawAmt / (1 + rate);
+            }
+        }
+
+        // Fallback when tax_rate is missing: subtract proportional share of receipt tax
+        if (receiptTax > 0 && receiptItemsSum > 0) {
+            return rawAmt - (rawAmt / receiptItemsSum) * receiptTax;
+        }
+
+        return rawAmt;
+    }
+
+    function toTaxExcludedAmount(amount, taxMode, { taxRate = null, receiptTax = 0, receiptBase = 0 } = {}) {
+        const raw = Number(String(amount ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
+        const mode = String(taxMode || 'inclusive').toLowerCase();
+
+        if (mode === 'exclusive') {
+            return raw;
+        }
+
+        if (taxRate !== null && taxRate !== undefined && taxRate !== '') {
+            const parsedRate = Number(taxRate);
+            if (!Number.isNaN(parsedRate) && parsedRate >= 0) {
+                const rate = parsedRate > 1 ? parsedRate / 100 : parsedRate;
+                return raw / (1 + rate);
+            }
+        }
+
+        if (receiptTax > 0 && receiptBase > 0) {
+            return raw - (raw / receiptBase) * receiptTax;
+        }
+
+        return raw;
+    }
+
     let categoryChartInstance = null;
 
     function updateCategoryCards(filteredItems) {
@@ -727,8 +829,8 @@
         const centerTaxEl = document.getElementById('centerTotalTax');
         if (!canvasElement) return;
 
-        const searchInput = document.getElementById('searchInput');
-        const searchQuery = searchInput ? searchInput.value.toLowerCase().trim() : '';
+        //const searchInput = document.getElementById('searchInput');
+        //const searchQuery = searchInput ? searchInput.value.toLowerCase().trim() : '';
 
         const categoryMap = {};
         let totalFilteredSubItemAmount = 0;
@@ -736,52 +838,64 @@
 
         filteredItems.forEach(receipt => {
             const subItems = receipt['items'] || [];
-            const receiptTotal = Number(receipt['total_amount'] || receipt['金額'] || 0) || 1;
-            const receiptTax = Number(receipt['tax'] || receipt['内税'] || receipt['内消費税 (¥)'] || 0);
+            
+            const receiptTax = Number(
+                receipt['tax'] ?? receipt['内消費税 (¥)'] ?? receipt['内税'] ?? 0
+            ) || 0;
+            const rawPaidTotal = Number(
+                receipt['total_amount'] ?? receipt['金額 (¥)'] ?? receipt['金額'] ?? 0
+            ) || 0;
 
-            const storeName = String(receipt['店舗名'] || receipt['store'] || receipt['store_name'] || '').toLowerCase();
-            const matchedByStoreOnly = searchQuery && storeName.includes(searchQuery) && 
-                !subItems.some(sub => {
-                    const cat = String(sub['category'] || sub['カテゴリ'] || sub['分類'] || '').toLowerCase();
-                    const name = String(sub['name'] || sub['商品名'] || '').toLowerCase();
-                    return cat.includes(searchQuery) || name.includes(searchQuery);
-                });
+            const itemsRawSum = Array.isArray(subItems) && subItems.length > 0
+                ? subItems.reduce((acc, sub) => acc + (Number(String(sub['amount'] ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0), 0)
+                : rawPaidTotal;
+
+            const receiptPaidBase = rawPaidTotal > 0 ? rawPaidTotal : itemsRawSum;
+            const taxMode = String(receipt['tax_mode'] || 'inclusive').toLowerCase();
+
+            // Tax-excluded subtotal for the receipt
+            /*const receiptSubtotal = taxMode === 'exclusive'
+                ? itemsRawSum
+                : (receiptPaidBase - receiptTax);*/
 
             if (Array.isArray(subItems) && subItems.length > 0) {
+                const taxDenom = itemsRawSum > 0 ? itemsRawSum : receiptPaidBase;
+
                 subItems.forEach(sub => {
                     const category = sub['category'] || sub['カテゴリ'] || sub['分類'] || '未分類';
-                    const subName = String(sub['name'] || sub['商品名'] || '').toLowerCase();
-                    const subAmt = Number(String(sub['amount'] || sub['金額'] || 0).replace(/[^0-9.-]+/g, "")) || 0;
+                    const subAmt = Number(String(sub['amount'] ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
 
-                    if (searchQuery && !matchedByStoreOnly) {
-                        const matchesCategory = category.toLowerCase().includes(searchQuery);
-                        const matchesSubName = subName.includes(searchQuery);
-                        if (!matchesCategory && !matchesSubName) return;
-                    }
+                    const share = taxDenom > 0 ? (subAmt / taxDenom) : 0;
+                    const subTax = share * receiptTax;
+                    const subSubtotal = taxMode === 'exclusive'
+                        ? subAmt
+                        : (subAmt - subTax);
 
-                    totalFilteredSubItemAmount += subAmt;
-                    const subTax = (receiptTotal > 0) ? (subAmt / receiptTotal) * receiptTax : 0;
+                    totalFilteredSubItemAmount += subSubtotal;
                     totalFilteredTaxAmount += subTax;
 
                     if (!categoryMap[category]) {
                         categoryMap[category] = { amount: 0, tax: 0 };
                     }
-                    categoryMap[category].amount += subAmt;
+                    categoryMap[category].amount += subSubtotal;
                     categoryMap[category].tax += subTax;
                 });
-            } else {
-                const category = receipt['category'] || receipt['カテゴリ'] || '未分類';
-                const flatAmt = Number(String(receipt['total_amount'] || receipt['金額'] || 0).replace(/[^0-9.-]+/g, "")) || 0;
-                const flatTax = Number(String(receipt['tax'] || receipt['内税'] || receipt['内消費税 (¥)'] || 0).replace(/[^0-9.-]+/g, "")) || 0;
-                
-                totalFilteredSubItemAmount += flatAmt;
-                totalFilteredTaxAmount += flatTax;
+            } else if (receiptPaidBase > 0) {
+                const fallbackCategory = receipt['category'] || receipt['カテゴリ'] || '未分類';
+                const isExclusive = taxMode === 'exclusive';
+                const fallbackTax = receiptTax;
+                const fallbackSubtotal = isExclusive
+                    ? (itemsRawSum > 0 ? itemsRawSum : receiptPaidBase)
+                    : Math.max(0, receiptPaidBase - receiptTax);
 
-                if (!categoryMap[category]) {
-                    categoryMap[category] = { amount: 0, tax: 0 };
+                totalFilteredSubItemAmount += fallbackSubtotal;
+                totalFilteredTaxAmount += fallbackTax;
+
+                if (!categoryMap[fallbackCategory]) {
+                    categoryMap[fallbackCategory] = { amount: 0, tax: 0 };
                 }
-                categoryMap[category].amount += flatAmt;
-                categoryMap[category].tax += flatTax;
+                categoryMap[fallbackCategory].amount += fallbackSubtotal;
+                categoryMap[fallbackCategory].tax += fallbackTax;
             }
         });
 
@@ -793,7 +907,7 @@
         const sortedCategories = Object.keys(categoryMap).sort((a, b) => categoryMap[b].amount - categoryMap[a].amount);
         const labels = sortedCategories;
         const dataValues = sortedCategories.map(cat => categoryMap[cat].amount);
-        const taxValues = sortedCategories.map(cat => categoryMap[cat].tax);
+        const taxValues = sortedCategories.map(cat => categoryMap[cat].tax);        
 
         const backgroundColors = [
             '#600D07',  '#F4942F', '#a80d02', '#c25202', '#D0716D', 
@@ -811,7 +925,8 @@
                 labels: labels,
                 datasets: [{
                     data: dataValues,
-                    backgroundColor: backgroundColors.slice(0, labels.length),
+                    //backgroundColor: backgroundColors.slice(0, labels.length),
+                    backgroundColor: sortedCategories.map((_, i) => backgroundColors[i % backgroundColors.length]),
                     borderWidth: 2,
                     borderColor: '#ffffff',
                     hoverOffset: 6
@@ -906,11 +1021,11 @@
         if (!input.files || !input.files[0]) return;
 
         const file = input.files[0];
-
         const compressedFile = await compressImage(file, 1200, 0.8); // Max 1200px width, 80% quality
-        
+
         const formData = new FormData();
         formData.append('receipt_image', compressedFile);
+        formData.append('tax_mode', currentTaxMode);
 
         const editCard = document.getElementById('editCard');
         if (editCard) editCard.classList.add('hidden');
@@ -918,22 +1033,28 @@
         const loadingOverlay = document.getElementById('aiLoadingOverlay');
         if (loadingOverlay) loadingOverlay.classList.remove('hidden');
 
-        
         try {
             const response = await fetch('/api/analyze-receipt', {
                 method: 'POST',
                 body: formData
             });
-              
-            if (!response.ok) throw new Error('解析に失敗しました');
 
-            const result = await response.json();
-            if (result.success && result.data) {
-                renderReceiptForm(result.data);
-            } else {
-                throw new Error(result.error || 'データの取得に失敗しました');
+            let result = null;
+            try {
+                result = await response.json();
+            } catch (_) {
+                result = null;
             }
 
+            if (!response.ok) {
+                throw new Error((result && result.error) || '解析に失敗しました');
+            }
+
+            if (result && result.success && result.data) {
+                renderReceiptForm(result.data);
+            } else {
+                throw new Error((result && result.error) || 'データの取得に失敗しました');
+            }
         } catch (error) {
             alert('レシートの読み取りに失敗しました: ' + error.message);
         } finally {
@@ -973,7 +1094,9 @@
         });
     }   
 
-    function renderReceiptForm(data) {
+    function renderReceiptForm(data, taxMode = currentTaxMode) {
+        const mode = taxMode === "exclusive" ? "exclusive" : "inclusive";
+
         // 1. Populate basic header fields
         const storeInput = document.getElementById('store_name');
         if (storeInput) storeInput.value = data.store_name || '';
@@ -981,79 +1104,102 @@
         const dateInput = document.getElementById('receipt_date');
         if (dateInput) dateInput.value = data.date || '';
 
+        const tax = Number(data.tax) || 0;
         const taxInput = document.getElementById('tax');
-        if (taxInput) taxInput.value = data.tax || 0;                
+        if (taxInput) taxInput.value = Math.round(tax);
 
-        // 2. Render your itemized rows normally...
-        const container = document.getElementById('items-container'); 
+        // 2. Render itemized rows
+        const container = document.getElementById('items-container');
+        const items = Array.isArray(data.items) ? data.items : [];
+        let itemsSum = 0;
+
         if (container) {
             container.innerHTML = '';
-            
-            const items = data.items || [];
+
             items.forEach(item => {
-                // 🔑 ROBUST 8% TAX DETECTION:
+                const itemAmount = Number(item.amount) || 0;
+                itemsSum += itemAmount;
+
+                // Support both tax_rate and taxRate from backend JSON
+                const rawRate = item.tax_rate !== undefined ? item.tax_rate : item.taxRate;
                 let taxRate = 0.10; // Default to standard 10%
-                
-                // Check if backend explicitly provided 8% or if category matches any food variation
+
                 if (
-                    item.tax_rate === 0 ||
-                    item.tax_rate === 0.0 ||
-                    item.tax_rate === '0' ||
-                    item.tax_rate === '0.00' ||
+                    rawRate === 0 ||
+                    rawRate === 0.0 ||
+                    rawRate === '0' ||
+                    rawRate === '0.00' ||
                     item.category === '医療費'
                 ) {
                     taxRate = 0;
                 } else if (
-                    item.tax_rate === 0.08 || 
-                    item.tax_rate === '0.08' || 
+                    rawRate === 0.08 ||
+                    rawRate === 0.08 ||
+                    rawRate === '0.08' ||
                     ['食費', '食品', '惣菜', '飲料', '食料品'].includes(item.category)
                 ) {
                     taxRate = 0.08;
                 }
-                    
-                container.appendChild(createItemRow(item.name, item.category, item.amount, taxRate));
+
+                container.appendChild(createItemRow(item.name, item.category, itemAmount, taxRate));
             });
         }
-           
-        // 1. Populate Subtotal (本体価格)
-        const subtotal = data.subtotal_amount !== undefined ? data.subtotal_amount : 0;
+
+        // 3. Reconcile subtotal and grand total by tax mode
+        let subtotal = data.subtotal_amount !== undefined && data.subtotal_amount !== null
+            ? Number(data.subtotal_amount)
+            : 0;
+        let grandTotal = data.total_amount !== undefined && data.total_amount !== null
+            ? Number(data.total_amount)
+            : 0;
+
+        if (mode === "inclusive") {
+        // Prices are already tax-included; do not add tax on top of grandTotal
+            if (!grandTotal && itemsSum) {
+                grandTotal = itemsSum;
+            }
+            if ((!subtotal || (subtotal === grandTotal && tax > 0)) && grandTotal) {
+                subtotal = Math.max(0, grandTotal - tax);
+            }
+        } else {
+            // Items are tax-excluded; fall back cleanly to itemsSum and subtotal + tax
+            if (!subtotal && itemsSum) {
+                subtotal = itemsSum;
+            }
+            if (!grandTotal && (subtotal || tax)) {
+                grandTotal = subtotal + tax;
+            }
+        }
+
         const subtotalDisplay = document.getElementById('modal-subtotal');
         if (subtotalDisplay) {
             subtotalDisplay.textContent = `¥${Math.round(subtotal).toLocaleString()}`;
         }
 
-        // 2. Populate Tax (消費税)
-        const tax = data.tax !== undefined ? data.tax : 0;
         const taxDisplay = document.getElementById('modal-tax');
         if (taxDisplay) {
             taxDisplay.textContent = `¥${Math.round(tax).toLocaleString()}`;
         }
 
-        // 3. Populate Grand Total (税込み合計) using modal-total
-        const grandTotal = data.total_amount !== undefined ? data.total_amount : 0;
         const totalDisplay = document.getElementById('modal-total');
         if (totalDisplay) {
             totalDisplay.textContent = `¥${Math.round(grandTotal).toLocaleString()}`;
         }
 
-        // 4. Update the hidden total input so saveExpense() picks up the correct total
+        // 4. Update hidden inputs for saveExpense()
         const hiddenTotal = document.getElementById('hidden_total_amount');
-        if (hiddenTotal) {
-            hiddenTotal.value = grandTotal;
-        }
+        if (hiddenTotal) hiddenTotal.value = Math.round(grandTotal);
 
-        // Also update hidden subtotal and tax if you have them:
         const hiddenSub = document.getElementById('hidden_subtotal_amount');
-        if (hiddenSub) hiddenSub.value = subtotal;
+        if (hiddenSub) hiddenSub.value = Math.round(subtotal);
 
         const hiddenTax = document.getElementById('hidden_tax');
-        if (hiddenTax) hiddenTax.value = tax;
+        if (hiddenTax) hiddenTax.value = Math.round(tax);
 
-        // console.log("🧾 Initial receipt loaded with verbatim total_amount:", grandTotal);   
-       
-
-        // 5. ATTACH LISTENERS AFTER LOADING (Only triggers when user manually edits later)
-        attachInputListenersToRows();
+        // 5. Attach listeners after initial population
+        if (typeof attachInputListenersToRows === "function") {
+            attachInputListenersToRows();
+        }
 
         const modal = document.getElementById('editCard');
         if (modal) {
@@ -1067,10 +1213,13 @@
         if (!container) return;
 
         container.querySelectorAll('input, select').forEach(element => {
-            element.addEventListener('input', () => {
-                // This ONLY runs when the user actively types or changes an item manually!
-                calculateTotal(); 
+            if (element.dataset.listenerAttached === 'true') return;
+
+            const eventName = element.tagName === 'SELECT' ? 'change' : 'input';
+            element.addEventListener(eventName, () => {
+                calculateTotal();
             });
+            element.dataset.listenerAttached = 'true';
         });
     }
     
@@ -1082,25 +1231,31 @@
             "食費", "日用品", "外食", "交通費", "娯楽", "固定費", "衣服・美容", "医療費", "その他"
         ];
 
+        const safeName = String(name ?? '').replace(/"/g, '&quot;');
+        const numericAmount = Number(amount) || 0;
+        const matchedCategory = CATEGORIES.includes(category)
+            ? category
+            : (category === '食料品' ? '食費' : 'その他');
+
         // Detect if this row is a discount (negative amount or contains 割引 / 値引き)
-        const isDiscount = amount < 0 || name.includes('割引') || name.includes('値引き');
-        const parsedTaxRate = (taxRate !== undefined && taxRate !== null && taxRate !== '') 
-            ? parseFloat(taxRate) 
+        const isDiscount = numericAmount < 0 || safeName.includes('割引') || safeName.includes('値引き');
+        const parsedTaxRate = (taxRate !== undefined && taxRate !== null && taxRate !== '')
+            ? parseFloat(taxRate)
             : 0.08;
 
         const row = document.createElement('div');
         row.className = "item-row flex items-center gap-1.5 bg-gray-900 p-2 rounded-xl border border-gray-700 transition-all mb-2";
-        
+
         row.innerHTML = `
-            <input type="text" name="item_name[]" value="${name}" placeholder="品目名" required
+            <input type="text" name="item_name[]" value="${safeName}" placeholder="品目名" required
                 class="flex-1 bg-gray-800 border border-gray-600 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[#912301]">
-            
+
             <select name="item_category[]" class="bg-gray-800 border border-gray-600 rounded-lg px-1.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#912301]">
                 ${CATEGORIES.map(cat => `
-                    <option value="${cat}" ${cat === category ? 'selected' : ''}>${cat}</option>
+                    <option value="${cat}" ${cat === matchedCategory ? 'selected' : ''}>${cat}</option>
                 `).join('')}
             </select>
-            
+
             <!-- Tax Rate Selector: Locked explicit width for perfect column alignment -->
             ${isDiscount ? `
                 <input type="hidden" name="item_tax_rate[]" value="">
@@ -1108,19 +1263,19 @@
                     <option>&mdash;</option>
                 </select>
             ` : `
-                <select name="item_tax_rate[]" onchange="calculateTotal()" class="w-[58px] shrink-0 bg-gray-800 border border-gray-600 rounded-lg px-1.5 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#912301]">
+                <select name="item_tax_rate[]" onchange="recalculateEditCardTotals()" class="w-[58px] shrink-0 bg-gray-800 border border-gray-600 rounded-lg px-1.5 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#912301]">
                     <option value="0" ${parsedTaxRate === 0 ? 'selected' : ''}>0%</option>
                     <option value="0.08" ${parsedTaxRate === 0.08 ? 'selected' : ''}>8%</option>
                     <option value="0.10" ${parsedTaxRate === 0.10 ? 'selected' : ''}>10%</option>
                 </select>
             `}
-            
+
             <div class="relative w-20 sm:w-24 shrink-0">
                 <span class="absolute left-2 top-1.5 text-xs text-gray-400">¥</span>
-                <input type="number" name="item_amount[]" value="${amount !== undefined ? amount : 0}" required oninput="calculateTotal()"
+                <input type="number" name="item_amount[]" value="${numericAmount}" required oninput="recalculateEditCardTotals()"
                     class="w-full bg-gray-800 border border-gray-600 rounded-lg pl-5 pr-1.5 py-1.5 text-xs text-right text-white font-mono focus:outline-none focus:border-[#912301]">
             </div>
-            
+
             <button type="button" onclick="removeItemRow(this)" class="text-gray-400 hover:text-red-400 p-1 text-sm font-bold rounded-lg transition-colors">✕</button>
         `;
         return row;
@@ -1130,33 +1285,44 @@
     // 5. 手動での品目行追加・削除および合計計算
     // ==========================================
     function addNewItemRow() {
-        const container = document.getElementById('items-container');
+        const container = document.getElementById("items-container");
         if (container) {
-            container.appendChild(createItemRow('', '食費', 0));
+            container.appendChild(createItemRow("", "食費", 0));
         }
+        recalculateEditCardTotals();
     }
 
     function removeItemRow(btn) {
-        const row = btn.closest('.item-row');
+        const row = btn.closest(".item-row");
         if (row) {
             row.remove();
-            calculateTotal();
         }
-    }      
+        recalculateEditCardTotals();
+    }     
 
-    function calculateTotal() {
+    function calculateTotal(taxMode = currentTaxMode) {
+        const mode = taxMode === "exclusive" ? "exclusive" : "inclusive";
+
         let subtotal0 = 0;
         let subtotal8 = 0;
         let subtotal10 = 0;
-        
+        let rawItemsSum = 0;
+
         // 1. Group item amounts by tax rate bracket
         document.querySelectorAll('.item-row').forEach(row => {
             const priceInput = row.querySelector('input[name="item_amount[]"]');
             const rateSelect = row.querySelector('select[name="item_tax_rate[]"]');
-            
+
             const price = Number(priceInput?.value) || 0;
-            const rate = rateSelect ? Number(rateSelect.value) : 0.08;
-            
+            rawItemsSum += price;
+
+            if (!rateSelect) {
+                // Discount row without a tax-rate dropdown
+                subtotal0 += price;
+                return;
+            }
+
+            const rate = Number(rateSelect.value);
             if (rate === 0) {
                 subtotal0 += price;
             } else if (rate === 0.10) {
@@ -1166,14 +1332,25 @@
             }
         });
 
-        const totalSubtotal = subtotal0 + subtotal8 + subtotal10;
+        let totalSubtotal = 0;
+        let totalTax = 0;
+        let grandTotal = 0;
 
-        // 2. Calculate tax per bracket once using Japanese flooring standards
-        const tax8 = Math.floor(subtotal8 * 0.08);
-        const tax10 = Math.floor(subtotal10 * 0.10);
-        const totalTax = tax8 + tax10;
-
-        const grandTotal = totalSubtotal + totalTax;
+        if (mode === "inclusive") {
+            // Items already include consumption tax; grandTotal equals actual item sum
+            grandTotal = rawItemsSum;
+            const tax8 = Math.floor(subtotal8 * 8 / 108);
+            const tax10 = Math.floor(subtotal10 * 10 / 110);
+            totalTax = tax8 + tax10;
+            totalSubtotal = grandTotal - totalTax;
+        } else {
+            // Items are pre-tax; add bracket tax to subtotal for grandTotal
+            totalSubtotal = subtotal0 + subtotal8 + subtotal10;
+            const tax8 = Math.floor(subtotal8 * 0.08);
+            const tax10 = Math.floor(subtotal10 * 0.10);
+            totalTax = tax8 + tax10;
+            grandTotal = totalSubtotal + totalTax;
+        }
 
         // 3. Update UI displays
         const subtotalDisplay = document.getElementById('modal-subtotal');
@@ -1188,18 +1365,18 @@
 
         const totalDisplay = document.getElementById('modal-total');
         if (totalDisplay) {
-            totalDisplay.textContent = `¥${grandTotal.toLocaleString()}`;
+            totalDisplay.textContent = `¥${Math.round(grandTotal).toLocaleString()}`;
         }
 
         // 4. Update hidden inputs for backend submission
         const hiddenSub = document.getElementById('hidden_subtotal_amount');
-        if (hiddenSub) hiddenSub.value = totalSubtotal;
+        if (hiddenSub) hiddenSub.value = Math.round(totalSubtotal);
 
         const hiddenTax = document.getElementById('hidden_tax');
-        if (hiddenTax) hiddenTax.value = totalTax;
+        if (hiddenTax) hiddenTax.value = Math.round(totalTax);
 
         const hiddenTotal = document.getElementById('hidden_total_amount');
-        if (hiddenTotal) hiddenTotal.value = grandTotal;
+        if (hiddenTotal) hiddenTotal.value = Math.round(grandTotal);
 
         return totalSubtotal;
     }
@@ -1211,27 +1388,131 @@
         }
     });
 
+    function recalculateEditCardTotals(options = {}) {
+        const mode = currentTaxMode === 'exclusive' ? 'exclusive' : 'inclusive';
+        const container = document.getElementById('items-container');
+        const rows = container ? container.querySelectorAll('.item-row') : [];
+
+        let sum0 = 0;
+        let sum8 = 0;
+        let sum10 = 0;
+
+        rows.forEach(row => {
+            const amountInput = row.querySelector('input[name="item_amount[]"]');
+            const rateSelect = row.querySelector('select[name="item_tax_rate[]"]');
+
+            const amount = Number(amountInput?.value) || 0;
+            const rate = rateSelect ? Number(rateSelect.value) : 0;
+
+            if (rate === 0) {
+                sum0 += amount;
+            } else if (Math.abs(rate - 0.08) < 0.001) {
+                sum8 += amount;
+            } else {
+                sum10 += amount;
+            }
+        });
+
+        const itemsSum = Math.round(sum0 + sum8 + sum10);
+        const taxInput = document.getElementById('tax');
+
+        let tax = 0;
+        if (options.manualTaxOverride && taxInput) {
+            tax = Math.max(0, Math.round(Number(taxInput.value) || 0));
+        } else if (mode === 'inclusive') {
+            const tax8 = Math.floor((sum8 * 8) / 108);
+            const tax10 = Math.floor((sum10 * 10) / 110);
+            tax = tax8 + tax10;
+        } else {
+            const tax8 = Math.floor(sum8 * 0.08);
+            const tax10 = Math.floor(sum10 * 0.10);
+            tax = tax8 + tax10;
+        }
+
+        let subtotal = 0;
+        let grandTotal = 0;
+
+        if (mode === 'inclusive') {
+            grandTotal = itemsSum;
+            subtotal = Math.max(0, grandTotal - tax);
+        } else {
+            subtotal = itemsSum;
+            grandTotal = subtotal + tax;
+        }
+
+        // Sync visible displays
+        const subtotalDisplay = document.getElementById('modal-subtotal');
+        if (subtotalDisplay) subtotalDisplay.textContent = `¥${subtotal.toLocaleString()}`;
+
+        const taxDisplay = document.getElementById('modal-tax');
+        if (taxDisplay) taxDisplay.textContent = `¥${tax.toLocaleString()}`;
+
+        const totalDisplay = document.getElementById('modal-total');
+        if (totalDisplay) totalDisplay.textContent = `¥${grandTotal.toLocaleString()}`;
+
+        // Sync #tax input unless the user is actively typing in #tax
+        if (taxInput && !options.manualTaxOverride) {
+            taxInput.value = tax;
+        }
+
+        // Sync hidden fields for saveExpense()
+        const hiddenSub = document.getElementById('hidden_subtotal_amount');
+        if (hiddenSub) hiddenSub.value = subtotal;
+
+        const hiddenTax = document.getElementById('hidden_tax');
+        if (hiddenTax) hiddenTax.value = tax;
+
+        const hiddenTotal = document.getElementById('hidden_total_amount');
+        if (hiddenTotal) hiddenTotal.value = grandTotal;
+    }
+
+    function attachInputListenersToRows() {
+        const container = document.getElementById('items-container');
+        if (container && !container.dataset.listenersAttached) {
+            // Event delegation handles existing rows AND newly added rows automatically
+            container.addEventListener('input', (e) => {
+                if (e.target.matches('input[type="number"], .item-amount')) {
+                    recalculateEditCardTotals();
+                }
+            });
+            container.addEventListener('change', (e) => {
+                if (e.target.matches('select, .item-tax-rate')) {
+                    recalculateEditCardTotals();
+                }
+            });
+            container.dataset.listenersAttached = 'true';
+        }
+
+        const taxInput = document.getElementById('tax');
+        if (taxInput && !taxInput.dataset.listenerAttached) {
+            taxInput.addEventListener('input', () => {
+                recalculateEditCardTotals({ manualTaxOverride: true });
+            });
+            taxInput.dataset.listenerAttached = 'true';
+        }
+    }
+
     // ==========================================
     // 6. 登録・破棄処理
     // ==========================================
     async function saveExpense(event) {
         if (event) event.preventDefault();
         console.log("🚀 saveExpense called successfully!");
-        
+
         const form = document.getElementById('receipt-edit-form');
         if (!form) return;
-        
+
         // 1. Extract form values using your verified input IDs
         const storeInput = document.getElementById('store_name');
         const dateInput = document.getElementById('receipt_date');
-        
+
         const rawStore = storeInput ? storeInput.value.trim() : '';
         const date = dateInput ? dateInput.value : '';
-        
+
         // 2. Determine total amount
         let totalAmount = 0;
         const totalAmountInput = document.getElementById('hidden_total_amount') || form.querySelector('input[name="total_amount"]');
-        if (totalAmountInput && totalAmountInput.value) {
+        if (totalAmountInput && totalAmountInput.value !== '') {
             totalAmount = Number(totalAmountInput.value) || 0;
         } else {
             form.querySelectorAll('input[name="item_amount[]"]').forEach(input => {
@@ -1254,16 +1535,15 @@
         console.log("🔍 Checking Duplicate -> Normalized Form:", { store: currentStoreNormalized, date, totalAmount });
 
         // 3. Check against allExpenses using English and legacy keys
-        const isDuplicate = allExpenses.some(item => {
+        const isDuplicate = (Array.isArray(allExpenses) ? allExpenses : []).some(item => {
             const itemStoreRaw = item.store_name || item['店舗名'] || item.store || '';
             const itemDate = item.date || item['日付'] || '';
             const itemAmount = Number(
-                item.total_amount || 
-                item['total_amount'] || 
-                item['grand_total'] || 
-                item['合計'] || 
-                item['金額 (¥)'] || 
-                item.amount || 
+                item.total_amount ??
+                item['grand_total'] ??
+                item['合計'] ??
+                item['金額 (¥)'] ??
+                item.amount ??
                 0
             );
 
@@ -1271,10 +1551,10 @@
             const itemDateNormalized = String(itemDate).replace(/\//g, '-');
             const formDateNormalized = String(date).replace(/\//g, '-');
 
-            const storeMatches = 
+            const storeMatches =
                 currentStoreNormalized === itemStoreNormalized ||
                 (currentStoreNormalized.length > 1 && itemStoreNormalized.includes(currentStoreNormalized)) ||
-                (itemStoreNormalized.length > 1 && currentStoreNormalized.includes(currentStoreNormalized));
+                (itemStoreNormalized.length > 1 && currentStoreNormalized.includes(itemStoreNormalized));
 
             const dateMatches = itemDateNormalized === formDateNormalized;
             const amountMatches = itemAmount === totalAmount;
@@ -1293,18 +1573,21 @@
         }
 
         const formData = new FormData(form);
-        
+        if (typeof currentTaxMode !== 'undefined' && !formData.has('tax_mode')) {
+            formData.append('tax_mode', currentTaxMode);
+        }
+
         try {
-            const res = await fetch('/add_receipt', { 
-                method: 'POST', 
-                body: formData 
+            const res = await fetch('/add_receipt', {
+                method: 'POST',
+                body: formData
             });
 
             const data = await res.json();
-            
+
             if (res.ok && data.success) {
                 alert('レシートの登録が完了しました！');
-                
+
                 const match = date.match(/(\d{4})[^\d]?(\d{1,2})/);
                 if (match) {
                     const targetMonth = `${match[1]}-${match[2].padStart(2, '0')}`;
