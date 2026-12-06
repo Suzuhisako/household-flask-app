@@ -53,7 +53,7 @@ Gemini AI のマルチモーダル画像解析を活用し、レシート画像�
 pip install -r requirements.txt
 python app.py
 
----
+```
 
 ##  ライセンス 
 
