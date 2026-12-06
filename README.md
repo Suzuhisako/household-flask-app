@@ -52,3 +52,9 @@ Gemini AI のマルチモーダル画像解析を活用し、レシート画像�
 ```bash
 pip install -r requirements.txt
 python app.py
+
+---
+
+##  ライセンス 
+
+- **このプロジェクトはオープンソースであり、MITライセンスの下で公開されています。**
