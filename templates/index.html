@@ -92,8 +92,8 @@
 
     <div id="home-section" class="max-w-md mx-auto p-4">
         <header class="text-center my-6">
-            <h1 class="text-2xl font-bold text-orange-500"> AI家計簿 PWA</h1>
-            <p class="text-xs text-gray-400">Gemini 4 Carbon 搭載スマート支出管理</p>
+            <h2 class="text-2xl font-bold text-orange-500"> AI家計簿 PWA</h2>
+            <p class="text-xs text-gray-400">Gemini 3.8 flash lite 搭載スマート支出管理</p>
         </header>
 
         <div class="tax-mode-toggle" role="group" aria-label="消費税区分">
@@ -210,7 +210,7 @@
             <!-- 月選択 ＆ 検索バー -->
             <form method="GET" action="{{ url_for('index') }}" class="flex items-center gap-2">
                 <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-                    <select name="month" id="monthFilter" onchange="filterDataByMonth()" 
+                    <select name="month" id="monthFilter" 
                             class="bg-gray-50 border border-gray-200 text-gray-800 text-xs sm:text-sm rounded-xl px-2.5 sm:px-3.5 py-2.5 focus:ring-blue-500 focus:border-blue-500 font-medium shadow-sm">
                         <option value="all">すべての月</option>
                         <!-- JavaScript will automatically insert month options here -->
@@ -359,7 +359,7 @@
     </div>
 
     <!-- Gemini AI Analysis Loading Overlay -->
-    <div id="aiLoadingOverlay" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex flex-col items-center justify-center hidden transition-opacity duration-300">
+    <div id="aiLoadingOverlay" class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-60 flex flex-col items-center justify-center hidden transition-opacity duration-300">
         <div class="bg-white px-8 py-6 rounded-2xl shadow-2xl flex flex-col items-center space-y-4 border border-gray-100 max-w-xs mx-auto text-center transform scale-95 animate-in fade-in zoom-in duration-200">
             <!-- Pulsing Gemini Ring -->
             <div class="relative w-14 h-14 flex items-center justify-center">
@@ -444,25 +444,27 @@
     // Universal normalizer to handle key variations (Japanese vs English/API keys)
     function normalizeExpense(item) {
         if (!item) return {};
-        
-        // 1. Extract values with fallbacks across all possible key variations
+
         const id = item['id'] || item.id || 'rec_' + Math.random().toString(36).substr(2, 9);
         const date = item['日付'] || item.date || item.transaction_date || '';
         const store = item['店舗名'] || item.store || item.store_name || '不明';
         const category = item['カテゴリ'] || item.category || 'その他';
-        
-        const rawAmt = item['金額 (¥)'] !== undefined ? item['金額 (¥)'] : 
-                    (item['金額'] !== undefined ? item['金額'] : 
-                    (item['total_amount'] !== undefined ? item['total_amount'] : 
+
+        const rawAmt = item['金額 (¥)'] !== undefined ? item['金額 (¥)'] :
+                    (item['金額'] !== undefined ? item['金額'] :
+                    (item['total_amount'] !== undefined ? item['total_amount'] :
                     (item['amount'] !== undefined ? item['amount'] : 0)));
         const amount = Number(String(rawAmt).replace(/[^0-9.-]+/g, "")) || 0;
 
-        const rawTax = item['内消費税 (¥)'] !== undefined ? item['内消費税 (¥)'] : 
-                    (item['内税'] !== undefined ? item['内税'] : 
+        const rawTax = item['内消費税 (¥)'] !== undefined ? item['内消費税 (¥)'] :
+                    (item['内税'] !== undefined ? item['内税'] :
                     (item['tax'] !== undefined ? item['tax'] : 0));
         const tax = Number(String(rawTax).replace(/[^0-9.-]+/g, "")) || 0;
 
-        // 2. Return an object populated with BOTH naming conventions so NO function ever fails
+        const items = Array.isArray(item['items']) ? item['items'] : (Array.isArray(item.items) ? item.items : []);
+        const taxMode = item['tax_mode'] || item.tax_mode || item['税区分'] || 'inclusive';
+        const subtotalAmount = item['subtotal_amount'] ?? item.subtotal_amount;
+
         return {
             'id': id,
             '日付': date,
@@ -477,17 +479,11 @@
             'amount': amount,
             '内消費税 (¥)': tax,
             '内税': tax,
-            'tax': tax
+            'tax': tax,
+            'items': items,
+            'tax_mode': taxMode,
+            'subtotal_amount': subtotalAmount
         };
-    }
-
-    // 🌟 ② ユーザーが手動で月を変更したときにLocalStorageに保存する
-    const monthFilter = document.getElementById('monthFilter');
-    if (monthFilter) {
-        monthFilter.addEventListener('change', () => {
-            localStorage.setItem('hisa_last_month', monthFilter.value);
-            filterDataByMonth();
-        });
     }
 
     // ==========================================
@@ -853,10 +849,10 @@
             const receiptPaidBase = rawPaidTotal > 0 ? rawPaidTotal : itemsRawSum;
             const taxMode = String(receipt['tax_mode'] || 'inclusive').toLowerCase();
 
-            // Tax-excluded subtotal for the receipt
-            /*const receiptSubtotal = taxMode === 'exclusive'
+            // Exact integer receipt-level subtotal and tax
+            const receiptSubtotal = taxMode === 'exclusive'
                 ? itemsRawSum
-                : (receiptPaidBase - receiptTax);*/
+                : Math.max(0, receiptPaidBase - receiptTax);
 
             if (Array.isArray(subItems) && subItems.length > 0) {
                 const taxDenom = itemsRawSum > 0 ? itemsRawSum : receiptPaidBase;
@@ -871,31 +867,29 @@
                         ? subAmt
                         : (subAmt - subTax);
 
-                    totalFilteredSubItemAmount += subSubtotal;
-                    totalFilteredTaxAmount += subTax;
-
                     if (!categoryMap[category]) {
                         categoryMap[category] = { amount: 0, tax: 0 };
                     }
                     categoryMap[category].amount += subSubtotal;
                     categoryMap[category].tax += subTax;
                 });
+
+                totalFilteredSubItemAmount += receiptSubtotal;
+                totalFilteredTaxAmount += receiptTax;
             } else if (receiptPaidBase > 0) {
                 const fallbackCategory = receipt['category'] || receipt['カテゴリ'] || '未分類';
-                const isExclusive = taxMode === 'exclusive';
-                const fallbackTax = receiptTax;
-                const fallbackSubtotal = isExclusive
+                const fallbackSubtotal = taxMode === 'exclusive'
                     ? (itemsRawSum > 0 ? itemsRawSum : receiptPaidBase)
                     : Math.max(0, receiptPaidBase - receiptTax);
-
-                totalFilteredSubItemAmount += fallbackSubtotal;
-                totalFilteredTaxAmount += fallbackTax;
 
                 if (!categoryMap[fallbackCategory]) {
                     categoryMap[fallbackCategory] = { amount: 0, tax: 0 };
                 }
                 categoryMap[fallbackCategory].amount += fallbackSubtotal;
-                categoryMap[fallbackCategory].tax += fallbackTax;
+                categoryMap[fallbackCategory].tax += receiptTax;
+
+                totalFilteredSubItemAmount += fallbackSubtotal;
+                totalFilteredTaxAmount += receiptTax;
             }
         });
 
@@ -1300,7 +1294,7 @@
         recalculateEditCardTotals();
     }     
 
-    function calculateTotal(taxMode = currentTaxMode) {
+    /*function calculateTotal(taxMode = currentTaxMode) {
         const mode = taxMode === "exclusive" ? "exclusive" : "inclusive";
 
         let subtotal0 = 0;
@@ -1379,14 +1373,14 @@
         if (hiddenTotal) hiddenTotal.value = Math.round(grandTotal);
 
         return totalSubtotal;
-    }
+    }*/
 
     // Ensure live calculation updates when typing in item amounts or changing tax rates
-    document.addEventListener('input', function(e) {
+    /*document.addEventListener('input', function(e) {
         if (e.target && (e.target.matches('input[name="item_amount[]"]') || e.target.matches('select[name="item_tax_rate[]"]'))) {
             calculateTotal();
         }
-    });
+    });*/
 
     function recalculateEditCardTotals(options = {}) {
         const mode = currentTaxMode === 'exclusive' ? 'exclusive' : 'inclusive';
@@ -1582,7 +1576,6 @@
                 method: 'POST',
                 body: formData
             });
-
             const data = await res.json();
 
             if (res.ok && data.success) {
@@ -1591,6 +1584,7 @@
                 const match = date.match(/(\d{4})[^\d]?(\d{1,2})/);
                 if (match) {
                     const targetMonth = `${match[1]}-${match[2].padStart(2, '0')}`;
+                    localStorage.setItem('hisa_last_month', targetMonth);
                     window.location.href = `/?month=${targetMonth}`;
                 } else {
                     location.reload();
@@ -1697,52 +1691,15 @@
         });
     }
 
-    document.addEventListener("DOMContentLoaded", () => {
-        // 監視対象とするセクションのID
-        const sections = document.querySelectorAll("#home-section, #scan-section, #history-section");
-        const navLinks = document.querySelectorAll(".nav-link");
-
-        const observerOptions = {
-            root: null,
-            rootMargin: "-20% 0px -50% 0px", // 画面の上から20%〜50%の位置に入ったときに反応
-            threshold: 0
-        };
-
-        const observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    const targetId = entry.target.id;
-                    
-                    navLinks.forEach(link => {
-                        if (link.getAttribute("data-target") === targetId) {
-                            // アクティブ時（今見ているセクション）の色：赤色
-                            link.classList.remove("text-gray-400");
-                            link.classList.add("text-red-500");
-                        } else {
-                            // 非アクティブ時の色：グレー
-                            link.classList.remove("text-red-500");
-                            link.classList.add("text-gray-400");
-                        }
-                    });
-                }
-            });
-        }, observerOptions);
-
-        sections.forEach(section => {
-            if (section) observer.observe(section);
-        });
-    });
-
     document.addEventListener('DOMContentLoaded', async () => {
         const monthFilter = document.getElementById('monthFilter');
-        
-        // 1. Set the dropdown value FIRST from URL or LocalStorage
         const urlParams = new URLSearchParams(window.location.search);
         const urlMonth = urlParams.get('month');
-        
-        if (urlMonth && monthFilter) {
-            monthFilter.value = urlMonth;
+
+        // 1. Apply URL or saved month before populating dropdown options
+        if (urlMonth) {
             localStorage.setItem('hisa_last_month', urlMonth);
+            if (monthFilter) monthFilter.value = urlMonth;
         } else {
             const savedMonth = localStorage.getItem('hisa_last_month');
             if (savedMonth && monthFilter) {
@@ -1750,52 +1707,83 @@
             }
         }
 
-        // 2. Fetch fresh expenses from API
+        initMonthDropdown();
+        toggleClearButton();
+        filterDataByMonth();
+
+        // 2. Fetch fresh expenses from API and re-sync dropdown & view
         try {
             const response = await fetch('/api/expenses');
             const data = await response.json();
             if (data.success) {
-                allExpenses = data.expenses;
-                console.log("📂 Fresh allExpenses loaded from API:", allExpenses);
-                if (allExpenses.length > 0) {
-                    console.table(allExpenses[0]);
-                }
-                
-                // 3. Render data AFTER the month filter value is already correctly set
-                if (typeof filterDataByMonth === 'function') {
-                    filterDataByMonth();
-                }
+                allExpenses = (Array.isArray(data.expenses) ? data.expenses : [])
+                    .map(normalizeExpense)
+                    .sort((a, b) => (a['日付'] || '').localeCompare(b['日付'] || ''));
+
+                initMonthDropdown();
+                filterDataByMonth();
             } else {
-                console.error("Failed to load expenses:", data.error);
+                console.error('Failed to load expenses:', data.error);
             }
         } catch (e) {
-            console.error("Network error fetching expenses:", e);
+            console.error('Network error fetching expenses:', e);
         }
 
-        // 4. Attach change listener to save selection to LocalStorage automatically
-        if (monthFilter) {
+        // 3. Month filter persistence & live row recalculation listeners
+        if (monthFilter && !monthFilter.dataset.changeAttached) {
             monthFilter.addEventListener('change', () => {
                 localStorage.setItem('hisa_last_month', monthFilter.value);
                 filterDataByMonth();
             });
+            monthFilter.dataset.changeAttached = 'true';
         }
 
-        // 5. Attach search input events
-        const searchInput = document.getElementById('searchInput');
-        if (searchInput) {
-            searchInput.addEventListener('input', () => filterDataByMonth());
-            searchInput.addEventListener('keyup', () => filterDataByMonth());
+        if (!document.body.dataset.calcListenerAttached) {
+            document.addEventListener('input', (e) => {
+                if (
+                    e.target &&
+                    (e.target.matches('input[name="item_amount[]"]') ||
+                    e.target.matches('select[name="item_tax_rate[]"]'))
+                ) {
+                    recalculateEditCardTotals();
+                }
+            });
+            document.body.dataset.calcListenerAttached = 'true';
         }
 
-        // 6. ADDED: Listen for changes across item rows to recalculate the 3 slots live
-        document.addEventListener('input', function(e) {
-            if (e.target && (e.target.matches('input[name="item_amount[]"]') || e.target.matches('select[name="item_tax_rate[]"]'))) {
-                calculateTotal();
-            }
+        // 4. Bottom navigation active-section observer
+        const sections = document.querySelectorAll('#home-section, #scan-section, #history-section');
+        const navLinks = document.querySelectorAll('.nav-link');
+
+        const observerOptions = {
+            root: null,
+            rootMargin: '-20% 0px -50% 0px',
+            threshold: 0
+        };
+
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+                if (entry.isIntersecting) {
+                    const targetId = entry.target.id;
+                    navLinks.forEach((link) => {
+                        if (link.getAttribute('data-target') === targetId) {
+                            link.classList.remove('text-gray-400');
+                            link.classList.add('text-red-500');
+                        } else {
+                            link.classList.remove('text-red-500');
+                            link.classList.add('text-gray-400');
+                        }
+                    });
+                }
+            });
+        }, observerOptions);
+
+        sections.forEach((section) => {
+            if (section) observer.observe(section);
         });
 
-        console.log('Receipt modal, 3-slot live calculation, and month filters fully initialized.');
-    }); 
+        console.log('Receipt modal, live totals, and month filters initialized.');
+    });
         
     </script>
     <script>
