@@ -510,6 +510,42 @@
         return Math.max(0, val - fallbackTaxShare);
     }
 
+    function parseCleanNumber(val, fallback = 0) {
+        if (val === null || val === undefined || val === '') return fallback;
+        const cleaned = String(val).replace(/[^0-9.-]+/g, '');
+        const num = Number(cleaned);
+        return Number.isFinite(num) ? num : fallback;
+    }
+
+    function getReceiptPreTaxSubtotal(receipt) {
+        const taxMode = String(receipt.tax_mode || receipt['税区分'] || 'inclusive').trim().toLowerCase();
+        const rawTax = parseCleanNumber(receipt.tax ?? receipt['内消費税 (¥)'] ?? receipt['内税'], 0);
+        const rawTotal = parseCleanNumber(
+            receipt.total_amount ?? receipt['金額 (¥)'] ?? receipt['金額'] ?? receipt.amount,
+            0
+        );
+        const storedSubtotal = receipt.subtotal_amount ?? receipt['subtotal_amount'];
+
+        if (taxMode === 'exclusive') {
+            if (storedSubtotal !== undefined && storedSubtotal !== null && storedSubtotal !== '') {
+                return Math.round(parseCleanNumber(storedSubtotal, 0));
+            }
+            return Math.max(0, Math.round(rawTotal - rawTax));
+        }
+
+        // Inclusive receipts: use stored subtotal_amount directly when present, otherwise total_amount - tax
+        if (storedSubtotal !== undefined && storedSubtotal !== null && storedSubtotal !== '') {
+            const subNum = Math.round(parseCleanNumber(storedSubtotal, 0));
+            // Guard against older records where subtotal_amount was stored as tax-included total
+            if (rawTax > 0 && rawTotal > 0 && subNum === Math.round(rawTotal)) {
+                return Math.max(0, Math.round(rawTotal - rawTax));
+            }
+            return Math.max(0, subNum);
+        }
+
+        return Math.max(0, Math.round(rawTotal - rawTax));
+    }
+
     function filterDataByMonth() {
         const monthSelect = document.getElementById('monthFilter');
         const searchInput = document.getElementById('searchInput');
@@ -588,15 +624,18 @@
                             }
                         });
                     } else {
+                        const receiptPreTax = getReceiptPreTaxSubtotal(item);
                         if (itemsList.length > 0) {
-                            itemsList.forEach(sub => {
-                                const subAmt = Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
-                                const subRate = sub.tax_rate ?? sub['taxRate'];
-                                const taxShare = (taxDenom > 0 && receiptTax > 0) ? (subAmt / taxDenom) * receiptTax : 0;
-                                itemAmount += toPreTaxAmount(subAmt, taxMode, subRate, taxShare);
-                            });
+                            const itemsRawSum = itemsList.reduce((acc, sub) => {
+                                return acc + Math.max(0, Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0);
+                            }, 0);
+                            const scale = itemsRawSum > 0 ? receiptPreTax / itemsRawSum : 0;
+                            itemAmount = itemsList.reduce((acc, sub) => {
+                                const subAmt = Math.max(0, Number(String(sub.amount ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0);
+                                return acc + (subAmt * scale);
+                            }, 0);
                         } else {
-                            itemAmount = toPreTaxAmount(rawReceiptTotal, taxMode, null, receiptTax);
+                            itemAmount = receiptPreTax;
                         }
                         itemTax = receiptTax;
                     }
@@ -833,69 +872,50 @@
         let totalFilteredTaxAmount = 0;
 
         filteredItems.forEach(receipt => {
-            const subItems = receipt['items'] || [];
-            
-            const receiptTax = Number(
-                receipt['tax'] ?? receipt['内消費税 (¥)'] ?? receipt['内税'] ?? 0
-            ) || 0;
-            const rawPaidTotal = Number(
-                receipt['total_amount'] ?? receipt['金額 (¥)'] ?? receipt['金額'] ?? 0
-            ) || 0;
+            const receiptSubtotal = getReceiptPreTaxSubtotal(receipt);
+            const receiptTax = Math.round(
+                parseCleanNumber(receipt.tax ?? receipt['内消費税 (¥)'] ?? receipt['内税'], 0)
+            );
+            const subItems = Array.isArray(receipt.items) ? receipt.items : [];
 
-            const itemsRawSum = Array.isArray(subItems) && subItems.length > 0
-                ? subItems.reduce((acc, sub) => acc + (Number(String(sub['amount'] ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0), 0)
-                : rawPaidTotal;
+            totalFilteredSubItemAmount += receiptSubtotal;
+            totalFilteredTaxAmount += receiptTax;
 
-            const receiptPaidBase = rawPaidTotal > 0 ? rawPaidTotal : itemsRawSum;
-            const taxMode = String(receipt['tax_mode'] || 'inclusive').toLowerCase();
+            if (subItems.length > 0) {
+                const itemsRawSum = subItems.reduce(
+                    (sum, item) => sum + Math.max(0, parseCleanNumber(item.amount ?? item['金額'], 0)),
+                    0
+                );
 
-            // Exact integer receipt-level subtotal and tax
-            const receiptSubtotal = taxMode === 'exclusive'
-                ? itemsRawSum
-                : Math.max(0, receiptPaidBase - receiptTax);
-
-            if (Array.isArray(subItems) && subItems.length > 0) {
-                const taxDenom = itemsRawSum > 0 ? itemsRawSum : receiptPaidBase;
-
-                subItems.forEach(sub => {
-                    const category = sub['category'] || sub['カテゴリ'] || sub['分類'] || '未分類';
-                    const subAmt = Number(String(sub['amount'] ?? sub['金額'] ?? 0).replace(/[^0-9.-]+/g, '')) || 0;
-
-                    const share = taxDenom > 0 ? (subAmt / taxDenom) : 0;
-                    const subTax = share * receiptTax;
-                    const subSubtotal = taxMode === 'exclusive'
-                        ? subAmt
-                        : (subAmt - subTax);
+                subItems.forEach(item => {
+                    const category = item.category || item['カテゴリ'] || item['分類'] || '未分類';
+                    const itemAmt = Math.max(0, parseCleanNumber(item.amount ?? item['金額'], 0));
+                    const shareRatio = itemsRawSum > 0 ? itemAmt / itemsRawSum : 1 / subItems.length;
+                    const itemPreTax = receiptSubtotal * shareRatio;
+                    const itemTax = receiptTax * shareRatio;
 
                     if (!categoryMap[category]) {
                         categoryMap[category] = { amount: 0, tax: 0 };
                     }
-                    categoryMap[category].amount += subSubtotal;
-                    categoryMap[category].tax += subTax;
+                    categoryMap[category].amount += itemPreTax;
+                    categoryMap[category].tax += itemTax;
                 });
-
-                totalFilteredSubItemAmount += receiptSubtotal;
-                totalFilteredTaxAmount += receiptTax;
-            } else if (receiptPaidBase > 0) {
-                const fallbackCategory = receipt['category'] || receipt['カテゴリ'] || '未分類';
-                const fallbackSubtotal = taxMode === 'exclusive'
-                    ? (itemsRawSum > 0 ? itemsRawSum : receiptPaidBase)
-                    : Math.max(0, receiptPaidBase - receiptTax);
-
+            } else {
+                const fallbackCategory = receipt.category || receipt['カテゴリ'] || '未分類';
                 if (!categoryMap[fallbackCategory]) {
                     categoryMap[fallbackCategory] = { amount: 0, tax: 0 };
                 }
-                categoryMap[fallbackCategory].amount += fallbackSubtotal;
+                categoryMap[fallbackCategory].amount += receiptSubtotal;
                 categoryMap[fallbackCategory].tax += receiptTax;
-
-                totalFilteredSubItemAmount += fallbackSubtotal;
-                totalFilteredTaxAmount += receiptTax;
             }
         });
 
-        // Update Center Overlay text immediately on load
-        if (centerAmountEl) centerAmountEl.textContent = `¥${Math.round(totalFilteredSubItemAmount).toLocaleString()}`;
-        if (centerTaxEl) centerTaxEl.textContent = `税: ¥${Math.round(totalFilteredTaxAmount).toLocaleString()}`;
+        if (centerAmountEl) {
+            centerAmountEl.textContent = `¥${Math.round(totalFilteredSubItemAmount).toLocaleString()}`;
+        }
+        if (centerTaxEl) {
+            centerTaxEl.textContent = `税: ¥${Math.round(totalFilteredTaxAmount).toLocaleString()}`;
+        }
 
         // Sort categories descending by amount
         const sortedCategories = Object.keys(categoryMap).sort((a, b) => categoryMap[b].amount - categoryMap[a].amount);
