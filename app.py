@@ -482,7 +482,12 @@ def add_receipt():
 
         # 品目の合計計算（外税は税抜品目合計＋消費税、内税は税込品目合計）
         items_total = sum(int(item.get('amount', 0) or 0) for item in items)
-        total_amount = (items_total + tax) if tax_mode == 'exclusive' else items_total
+        if tax_mode == 'exclusive':
+            subtotal_amount = max(0, items_total)
+            total_amount = subtotal_amount + tax
+        else:
+            total_amount = max(0, items_total)
+            subtotal_amount = max(0, total_amount - tax)
 
         # 🔍 重複チェック (Duplicate Check)
         existing_query = (
@@ -507,7 +512,7 @@ def add_receipt():
             'date': date_str,
             'tax': tax,
             'tax_mode': tax_mode,
-            'subtotal_amount': items_total,
+            'subtotal_amount': subtotal_amount,
             'total_amount': int(total_amount),
             'items': items,
             'created_at': firestore.SERVER_TIMESTAMP
