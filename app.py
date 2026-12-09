@@ -31,6 +31,7 @@ db = firestore.Client()
 
 # 🌟 Vertex AI経由のGenaiクライアント初期化（asia-northeast1）
 PROJECT_ID = os.environ.get('GOOGLE_CLOUD_PROJECT', 'commanding-fact-481507-n7')
+LOCATION = os.environ.get('GOOGLE_CLOUD_LOCATION', 'global')
 client = genai.Client(
     vertexai=True, 
     project=PROJECT_ID,
